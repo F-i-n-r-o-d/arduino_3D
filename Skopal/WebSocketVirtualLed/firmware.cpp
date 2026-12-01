@@ -16,7 +16,7 @@
 #define SIGNAL_MS 2400UL
 #define IMU_STALE_MS 500UL
 NeoPixelConnect np(4, LED_COUNT, pio0, 0);
-char ssid[] = "RP2040";
+char ssid[] = "RP2040-Rehab";
 char pass[] = "ArduinoWeb";
 WiFiServer server(80);
 
@@ -80,7 +80,7 @@ button:disabled{opacity:.45;cursor:default}
   <button id="connectDevice" type="button">Připojit k tyči</button>
   <button id="useDemo" type="button">Zpět do simulace</button>
 </div>
-<p class="source-help"><a id="directLink" href="http://192.168.4.1/" style="color:#58a6ff">Otevřít web přímo z tyče</a></p><p class="source-help" id="connectionHelp">Pokud tyč není připojená, můžeš pokračovat v simulaci.</p>
+<p class="source-help"><a id="directLink" href="http://192.168.4.1/" style="color:#58a6ff">Otevřít web přímo z tyče</a></p><p class="source-help" id="connectionHelp">Bez tyče funguje simulace. Po připojení k její Wi-Fi se náhled pokusí připojit automaticky.</p>
 </main><script>
 'use strict';
 // Pravidla jsou stejna v nahledu i ve firmware. V zivem rezimu pocita body Arduino.
@@ -97,6 +97,7 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const isLocalPreview = location.protocol === 'file:' ||
   location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 let mode = isLocalPreview || new URLSearchParams(location.search).has('demo') ? 'demo' : 'live';
+let autoConnect = !new URLSearchParams(location.search).has('demo'), probeBusy = false, probeEpoch = 0, failures = 0;
 let endpoint = '/data', version = 0, pendingRequest = null, pollTimer = 0;
 let commandBusy = false, connectionOk = false, lastSampleAt = 0, pendingStartId = '';
 let moving = 0, moveAccumulator = 0;
@@ -315,7 +316,7 @@ function showMode() {
   el('mode').textContent = mode === 'demo' ? 'DEMO – bez připojeného Arduina' : 'Připojuji se k Arduinu…';
   el('connectionHelp').textContent = mode === 'demo'
     ? 'Šipkami ovládáš simulaci. Skutečná tyč nyní data neposílá do této stránky.'
-    : 'Pro živá data musí být počítač připojený k Wi-Fi RP2040.';
+    : 'Pro živá data musí být počítač připojený k Wi-Fi RP2040-Rehab.';
 }
 function cancelNetwork() {
   version++; clearTimeout(pollTimer);
@@ -348,7 +349,7 @@ function parseTelemetry(text) {
   return s;
 }
 function acceptSample(sample) {
-  state = sample; lastSampleAt = performance.now(); connectionOk = true;
+  failures = 0; state = sample; lastSampleAt = performance.now(); connectionOk = true;
   if (pendingStartId === sample.gameId) pendingStartId = '';
   recordCompleted(sample.completed, 'live'); render(state);
   el('mode').textContent = sample.imuAge > IMU_STALE_MS
@@ -356,7 +357,7 @@ function acceptSample(sample) {
     : 'Živý režim – připojeno k Arduinu';
   el('connectionHelp').textContent = sample.imuAge > IMU_STALE_MS
     ? 'Dokud nepřijdou nová data z čidla, držení se nezapočítává.'
-    : 'Polohu diody, terč, průběh hry i body určuje skutečná tyč.';
+    : 'Polohu diody, terč i body určuje tyč. První hra startuje automaticky; další spustíš tlačítkem nebo restartem tyče.';
 }
 async function request(url, method, currentVersion) {
   const controller = new AbortController(); pendingRequest = controller;
@@ -379,16 +380,18 @@ async function pollData(currentVersion) {
   try { await request(endpoint, 'GET', currentVersion); }
   catch (err) {
     if (mode === 'live' && currentVersion === version) {
-      connectionOk = false; el('mode').textContent = 'Nelze načíst živá data z tyče';
+      connectionOk = false; failures++;
+      if (failures >= 2 && autoConnect) { switchToDemo(); return; }
+      el('mode').textContent = 'Nelze načíst živá data z tyče';
       el('connectionHelp').textContent = (err.name === 'AbortError' ? 'Vypršel čas připojení.' : err.message) +
-        ' Připoj se k Wi-Fi RP2040 a otevři http://' + el('deviceIp').value.replace(/^https?:\/\//i, '') + '/ přímo v prohlížeči. Pokud /data nefunguje, zkontroluj sériový monitor.';
+        ' Připoj se k Wi-Fi RP2040-Rehab a otevři http://' + el('deviceIp').value.replace(/^https?:\/\//i, '') + '/ přímo v prohlížeči. Pokud /data nefunguje, zkontroluj sériový monitor.';
     }
   } finally {
     if (mode === 'live' && currentVersion === version) pollTimer = setTimeout(() => pollData(currentVersion), 200);
   }
 }
 function startLive(url) {
-  cancelNetwork(); mode = 'live'; endpoint = url; pendingStartId = '';
+  cancelNetwork(); failures = 0; mode = 'live'; endpoint = url; pendingStartId = '';
   moving = 0; state = emptyState(); state.imuAge = 99999;
   el('gameMessage').textContent = ''; showMode(); render(state); pollData(version);
 }
@@ -417,12 +420,30 @@ el('connectDevice').addEventListener('click', () => {
     if (parsed.protocol !== 'http:' || parsed.username || parsed.password ||
         parsed.pathname !== '/' || parsed.search || parsed.hash) throw Error('Zadej pouze adresu tyče, například 192.168.4.1');
     el('directLink').href = parsed.origin + '/';
-    startLive(parsed.origin === location.origin ? '/data' : parsed.origin + '/data');
+    autoConnect = true; probeEpoch++; startLive(parsed.origin === location.origin ? '/data' : parsed.origin + '/data');
   } catch (err) { el('connectionHelp').textContent = err.message; }
 });
-el('useDemo').addEventListener('click', switchToDemo);
+el('useDemo').addEventListener('click', () => { autoConnect = false; probeEpoch++; switchToDemo(); });
+async function probeDevice() {
+  if (!autoConnect || mode !== 'demo' || probeBusy) return;
+  probeBusy = true; const epoch = probeEpoch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const origin = new URL('http://' + el('deviceIp').value.trim().replace(/^https?:\/\//i, '')).origin;
+    const url = origin + '/data';
+    const r = await fetch(url, {cache:'no-store', signal:controller.signal});
+    if (!r.ok) return;
+    const sample = parseTelemetry(await r.text());
+    if (autoConnect && mode === 'demo' && epoch === probeEpoch) {
+      cancelNetwork(); mode = 'live'; endpoint = url; moving = 0;
+      showMode(); acceptSample(sample); pollTimer = setTimeout(() => pollData(version), 200);
+    }
+  } catch (_) {} finally { clearTimeout(timer); probeBusy = false; }
+}
+setInterval(probeDevice, 3000);
 showMode(); render(state); requestAnimationFrame(animationFrame);
-if (mode === 'live') startLive('/data');
+if (mode === 'live') startLive('/data'); else probeDevice();
 
 </script></body></html>
 )REHABPAGE";
@@ -491,6 +512,13 @@ void beginGame(const char *id) {
   gamePhase = STARTING;
   phaseStartedAt = (uint32_t)millis();
 }
+void startLocalGame() {
+  char id[33];
+  snprintf(id, sizeof(id), "%08lx%08lx%08lx%08lx", (unsigned long)random(0x7fffffffL), (unsigned long)random(0x7fffffffL), (unsigned long)random(0x7fffffffL), (unsigned long)random(0x7fffffffL));
+  beginGame(id);
+  Serial.println("[GAME] Local start");
+}
+
 void finishGame(uint32_t now) {
   gamePhase = FINISHED;
   phaseStartedAt = now;
@@ -541,6 +569,10 @@ void updateGame() {
   }
   const float limitedX = x < -0.5f ? -0.5f : x > 0.5f ? 0.5f : x;
   positionLed = (int)((limitedX + 0.5f) * (LED_COUNT - 1));
+  if (gamePhase == READY && imuAge(now) <= IMU_STALE_MS) {
+    startLocalGame();
+    return; // beginGame uses a fresh millis() value.
+  }
   if (gamePhase == STARTING && (uint32_t)(now - phaseStartedAt) >= SIGNAL_MS) {
     gamePhase = PLAYING;
     phaseStartedAt = now;
@@ -697,7 +729,7 @@ void handleHttp() {
     updateGame();
     while (client.available()) {
       const char c = (char)client.read();
-      if (++totalBytes > 4096U) { client.stop(); return; }
+      if (++totalBytes > 8192U) { client.stop(); return; }
       if (c == '\n') {
         if (!gotRequestLine) { firstLine = line; gotRequestLine = true; }
         else if (line.length() == 0) {
@@ -707,8 +739,8 @@ void handleHttp() {
         }
         line = "";
       } else if (c != '\r') {
-        if (line.length() >= 512U) { client.stop(); return; }
-        line += c;
+        if (!gotRequestLine && line.length() >= 512U) { client.stop(); return; }
+        if (!gotRequestLine || line.length() == 0) line += c;
       }
     }
     delay(1);
@@ -723,6 +755,8 @@ bool startWifi() {
   }
   Serial.print("[WIFI] Firmware: "); Serial.println(WiFi.firmwareVersion());
   Serial.println("[WIFI] Starting RP2040 access point...");
+  WiFi.setTimeout(5000);
+  WiFi.config(IPAddress(192, 168, 4, 1));
   int status = WiFi.beginAP(ssid, pass);
   if (status != WL_AP_LISTENING && status != WL_AP_CONNECTED) {
     Serial.print("[WIFI] AP failed, status="); Serial.println(status);
@@ -730,31 +764,38 @@ bool startWifi() {
   }
   delay(1000);
   server.begin();
+  if (!server) { Serial.println("[WIFI] HTTP server failed"); return false; }
   Serial.print("[WIFI] Web: http://"); Serial.println(WiFi.localIP());
   return true;
 }
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("[BOOT] Rehabko FIX 1");
+  Serial.println("[BOOT] Rehabko FIX 2");
   imuOk = IMU.begin();
   Serial.println(imuOk ? "[IMU] OK" : "[IMU] Initialization failed");
   randomSeed((unsigned long)micros());
   targetStart = nextTarget(-1);
-  updateGame(); renderLeds();
+  renderLeds();
   wifiOk = startWifi();
-  Serial.println("[GAME] Start on web, or send s in Serial Monitor for hardware test.");
+  updateGame();
+  Serial.println("[GAME] First game starts automatically; next via web, reset or serial s.");
 }
 void loop() {
   updateGame();
   if (wifiOk) handleHttp();
-  else if ((uint32_t)(millis() - lastWifiAttempt) >= 15000UL && gamePhase != PLAYING && gamePhase != STARTING) wifiOk = startWifi();
+  if ((uint32_t)(millis() - lastWifiAttempt) >= 30000UL) {
+    lastWifiAttempt = millis();
+    if (wifiOk) {
+      int status = WiFi.status();
+      if (status != WL_AP_LISTENING && status != WL_AP_CONNECTED) wifiOk = false;
+    }
+    if (!wifiOk) { resetHold(); WiFi.end(); wifiOk = startWifi(); resetHold(); }
+  }
   if (Serial.available()) {
     char c = Serial.read();
     if (c == 's' && (gamePhase == READY || (gamePhase == FINISHED && signalElapsed(millis()) >= SIGNAL_MS)) && imuAge(millis()) <= IMU_STALE_MS) {
-      char id[33];
-      snprintf(id, sizeof(id), "%08lx%08lx%08lx%08lx", (unsigned long)random(0x7fffffffL), (unsigned long)random(0x7fffffffL), (unsigned long)random(0x7fffffffL), (unsigned long)random(0x7fffffffL));
-      beginGame(id); Serial.println("[GAME] Serial start");
+      startLocalGame();
     }
   }
   if ((uint32_t)(millis() - lastDiagnostic) >= 5000UL) {

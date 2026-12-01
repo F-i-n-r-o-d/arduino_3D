@@ -57,7 +57,7 @@ button:disabled{opacity:.45;cursor:default}
   <button id="connectDevice" type="button">Připojit k tyči</button>
   <button id="useDemo" type="button">Zpět do simulace</button>
 </div>
-<p class="source-help"><a id="directLink" href="http://192.168.4.1/" style="color:#58a6ff">Otevřít web přímo z tyče</a></p><p class="source-help" id="connectionHelp">Pokud tyč není připojená, můžeš pokračovat v simulaci.</p>
+<p class="source-help"><a id="directLink" href="http://192.168.4.1/" style="color:#58a6ff">Otevřít web přímo z tyče</a></p><p class="source-help" id="connectionHelp">Bez tyče funguje simulace. Po připojení k její Wi-Fi se náhled pokusí připojit automaticky.</p>
 </main><script>
 'use strict';
 // Pravidla jsou stejna v nahledu i ve firmware. V zivem rezimu pocita body Arduino.
@@ -74,6 +74,7 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const isLocalPreview = location.protocol === 'file:' ||
   location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 let mode = isLocalPreview || new URLSearchParams(location.search).has('demo') ? 'demo' : 'live';
+let autoConnect = !new URLSearchParams(location.search).has('demo'), probeBusy = false, probeEpoch = 0, failures = 0;
 let endpoint = '/data', version = 0, pendingRequest = null, pollTimer = 0;
 let commandBusy = false, connectionOk = false, lastSampleAt = 0, pendingStartId = '';
 let moving = 0, moveAccumulator = 0;
@@ -292,7 +293,7 @@ function showMode() {
   el('mode').textContent = mode === 'demo' ? 'DEMO – bez připojeného Arduina' : 'Připojuji se k Arduinu…';
   el('connectionHelp').textContent = mode === 'demo'
     ? 'Šipkami ovládáš simulaci. Skutečná tyč nyní data neposílá do této stránky.'
-    : 'Pro živá data musí být počítač připojený k Wi-Fi RP2040.';
+    : 'Pro živá data musí být počítač připojený k Wi-Fi RP2040-Rehab.';
 }
 function cancelNetwork() {
   version++; clearTimeout(pollTimer);
@@ -325,7 +326,7 @@ function parseTelemetry(text) {
   return s;
 }
 function acceptSample(sample) {
-  state = sample; lastSampleAt = performance.now(); connectionOk = true;
+  failures = 0; state = sample; lastSampleAt = performance.now(); connectionOk = true;
   if (pendingStartId === sample.gameId) pendingStartId = '';
   recordCompleted(sample.completed, 'live'); render(state);
   el('mode').textContent = sample.imuAge > IMU_STALE_MS
@@ -333,7 +334,7 @@ function acceptSample(sample) {
     : 'Živý režim – připojeno k Arduinu';
   el('connectionHelp').textContent = sample.imuAge > IMU_STALE_MS
     ? 'Dokud nepřijdou nová data z čidla, držení se nezapočítává.'
-    : 'Polohu diody, terč, průběh hry i body určuje skutečná tyč.';
+    : 'Polohu diody, terč i body určuje tyč. První hra startuje automaticky; další spustíš tlačítkem nebo restartem tyče.';
 }
 async function request(url, method, currentVersion) {
   const controller = new AbortController(); pendingRequest = controller;
@@ -356,16 +357,18 @@ async function pollData(currentVersion) {
   try { await request(endpoint, 'GET', currentVersion); }
   catch (err) {
     if (mode === 'live' && currentVersion === version) {
-      connectionOk = false; el('mode').textContent = 'Nelze načíst živá data z tyče';
+      connectionOk = false; failures++;
+      if (failures >= 2 && autoConnect) { switchToDemo(); return; }
+      el('mode').textContent = 'Nelze načíst živá data z tyče';
       el('connectionHelp').textContent = (err.name === 'AbortError' ? 'Vypršel čas připojení.' : err.message) +
-        ' Připoj se k Wi-Fi RP2040 a otevři http://' + el('deviceIp').value.replace(/^https?:\/\//i, '') + '/ přímo v prohlížeči. Pokud /data nefunguje, zkontroluj sériový monitor.';
+        ' Připoj se k Wi-Fi RP2040-Rehab a otevři http://' + el('deviceIp').value.replace(/^https?:\/\//i, '') + '/ přímo v prohlížeči. Pokud /data nefunguje, zkontroluj sériový monitor.';
     }
   } finally {
     if (mode === 'live' && currentVersion === version) pollTimer = setTimeout(() => pollData(currentVersion), 200);
   }
 }
 function startLive(url) {
-  cancelNetwork(); mode = 'live'; endpoint = url; pendingStartId = '';
+  cancelNetwork(); failures = 0; mode = 'live'; endpoint = url; pendingStartId = '';
   moving = 0; state = emptyState(); state.imuAge = 99999;
   el('gameMessage').textContent = ''; showMode(); render(state); pollData(version);
 }
@@ -394,11 +397,29 @@ el('connectDevice').addEventListener('click', () => {
     if (parsed.protocol !== 'http:' || parsed.username || parsed.password ||
         parsed.pathname !== '/' || parsed.search || parsed.hash) throw Error('Zadej pouze adresu tyče, například 192.168.4.1');
     el('directLink').href = parsed.origin + '/';
-    startLive(parsed.origin === location.origin ? '/data' : parsed.origin + '/data');
+    autoConnect = true; probeEpoch++; startLive(parsed.origin === location.origin ? '/data' : parsed.origin + '/data');
   } catch (err) { el('connectionHelp').textContent = err.message; }
 });
-el('useDemo').addEventListener('click', switchToDemo);
+el('useDemo').addEventListener('click', () => { autoConnect = false; probeEpoch++; switchToDemo(); });
+async function probeDevice() {
+  if (!autoConnect || mode !== 'demo' || probeBusy) return;
+  probeBusy = true; const epoch = probeEpoch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const origin = new URL('http://' + el('deviceIp').value.trim().replace(/^https?:\/\//i, '')).origin;
+    const url = origin + '/data';
+    const r = await fetch(url, {cache:'no-store', signal:controller.signal});
+    if (!r.ok) return;
+    const sample = parseTelemetry(await r.text());
+    if (autoConnect && mode === 'demo' && epoch === probeEpoch) {
+      cancelNetwork(); mode = 'live'; endpoint = url; moving = 0;
+      showMode(); acceptSample(sample); pollTimer = setTimeout(() => pollData(version), 200);
+    }
+  } catch (_) {} finally { clearTimeout(timer); probeBusy = false; }
+}
+setInterval(probeDevice, 3000);
 showMode(); render(state); requestAnimationFrame(animationFrame);
-if (mode === 'live') startLive('/data');
+if (mode === 'live') startLive('/data'); else probeDevice();
 
 </script></body></html>
