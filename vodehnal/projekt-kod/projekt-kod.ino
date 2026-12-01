@@ -1,4 +1,3 @@
-
 #include <NeoPixelConnect.h>
 #include <Arduino_LSM6DSOX.h>
 #include <WiFiNINA.h>
@@ -15,7 +14,7 @@
 #define DOBA_CILE 2000
 #define DOBA_VYSLEDEK 4000
 
-// Vyhlazeni pohybu podle funkcniho programu
+// Vyhlazeni pohybu
 #define VYHLAZENI_X 0.15f
 #define VYHLAZENI_POL 0.25f
 
@@ -27,10 +26,13 @@ char pass[] = "ArduinoWeb";
 
 WiFiServer server(80);
 
+bool wifiOK = false;
+unsigned long posledniPokus = 0;
+unsigned long kolo = 0;
+
 // Akcelerometr
 float x = 0, y = 0, z = 0;
 float xf = 0, yf = 0;
-
 float bx = 0, by = 0;
 
 // Pohyb kulicky
@@ -43,11 +45,43 @@ int cil = 0;
 int presnost = 0;
 
 // --------------------------------------------------
+// Spusteni Wi-Fi
+// --------------------------------------------------
+
+void spustWifi() {
+
+  posledniPokus = millis();
+
+  if (WiFi.status() == WL_NO_MODULE) {
+    Serial.println("WiFi modul nenalezen!");
+    return;
+  }
+
+  WiFi.config(IPAddress(192, 168, 4, 1));
+
+  int stav = WiFi.beginAP(ssid, pass);
+
+  Serial.print("WiFi stav: ");
+  Serial.println(stav);
+
+  if (stav == WL_AP_LISTENING || stav == WL_AP_CONNECTED) {
+
+    server.begin();
+    wifiOK = true;
+
+    Serial.print("Web: http://");
+    Serial.println(WiFi.localIP());
+  }
+}
+
+// --------------------------------------------------
 // Cteni akcelerometru a vyhlazeni hodnot
 // --------------------------------------------------
 
 void cti() {
+
   if (IMU.accelerationAvailable()) {
+
     IMU.readAcceleration(x, y, z);
 
     xf += VYHLAZENI_X * (x - xf);
@@ -109,72 +143,250 @@ void svit(int p, int r, int g, int b) {
 
 void posliStranku(WiFiClient &client) {
 
+  static const char html[] = R"HTML(
+<!DOCTYPE html>
+<html>
+<head>
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>Hra na paměť</title>
+
+<style>
+
+body {
+  font-family: Arial, sans-serif;
+  background: #181818;
+  color: #eee;
+  text-align: center;
+  padding: 20px;
+}
+
+.pas {
+  display: flex;
+  gap: 4px;
+  max-width: 900px;
+  margin: 30px auto;
+  background: #0d1117;
+  padding: 14px;
+  border-radius: 14px;
+  border: 2px solid #30363d;
+}
+
+.d {
+  flex: 1;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #1f2430;
+}
+
+#st {
+  font-size: 1.3em;
+  font-weight: bold;
+  min-height: 36px;
+}
+
+.card {
+  background: #21262d;
+  display: inline-block;
+  padding: 12px 24px;
+  border-radius: 10px;
+  margin: 8px;
+  border: 1px solid #30363d;
+}
+
+#his {
+  line-height: 1.8;
+  color: #9aa0b2;
+}
+
+</style>
+</head>
+
+<body>
+
+<h1>Hra na paměť</h1>
+
+<div class="pas" id="pas"></div>
+
+<div id="st">Připojuji se...</div>
+
+<div class="card">
+  Přesnost
+  <br>
+  <b id="pr" style="font-size:1.6em">-</b>
+</div>
+
+<h3>Poslední výsledky</h3>
+
+<div id="his"></div>
+
+<script>
+
+var N = 64;
+var d = [];
+var his = [];
+var posledni = "";
+
+var pas = document.getElementById("pas");
+
+// Vytvoreni 64 LED na webu
+
+for (var i = 0; i < N; i++) {
+
+  var e = document.createElement("div");
+
+  e.className = "d";
+
+  pas.appendChild(e);
+
+  d.push(e);
+}
+
+var txt = [
+  "Zapamatuj si políčko a drž tyč rovně!",
+  "Nakláněj kuličku na místo cíle",
+  "Zamykám tip, drž tyč v poloze",
+  "Výsledek"
+];
+
+// Aktualizace dat z Arduina
+
+function smycka() {
+
+  fetch("/data")
+
+  .then(function(r) {
+
+    if (!r.ok) throw Error();
+
+    return r.text();
+  })
+
+  .then(function(t) {
+
+    var a = t.trim().split(",");
+
+    if (a.length < 4) return;
+
+    var f = Number(a[0]);
+    var k = Number(a[1]);
+    var c = Number(a[2]);
+    var p = Number(a[3]);
+
+    if (f < 0 || f > 3 ||
+        k < 0 || k >= N ||
+        c < 0 || c >= N) return;
+
+    // Zhasnuti vsech LED
+
+    for (var i = 0; i < N; i++) {
+
+      d[i].style.background = "#1f2430";
+    }
+
+    // Zobrazeni cile
+
+    if (f === 0) {
+
+      d[c].style.background = "#ff7800";
+    }
+
+    // Pohyb kulicky
+
+    if (f === 1) {
+
+      d[k].style.background = "#0014ff";
+    }
+
+    // Zamykani kulicky
+
+    if (f === 2) {
+
+      d[k].style.background = "#8b2cff";
+    }
+
+    var s = txt[f];
+
+    // Zobrazeni vysledku
+
+    if (f === 3) {
+
+      d[c].style.background = "#00e060";
+
+      if (k !== c) {
+
+        d[k].style.background = "#ff1e1e";
+      }
+
+      s = k === c
+        ? "Trefa!"
+        : "Vedle o " + Math.abs(k-c) + " políček";
+
+      document.getElementById("pr").innerText = p + " %";
+
+      // Historie vysledku
+
+      var vys = a[4] + "," + c + "," + k + "," + p;
+
+      if (vys !== posledni) {
+
+        his.unshift(
+          "Cíl " + (c+1) +
+          " · tip " + (k+1) +
+          " · " + p + " %"
+        );
+
+        his = his.slice(0, 5);
+
+        posledni = vys;
+
+        document.getElementById("his").innerHTML =
+          his.join("<br>");
+      }
+
+    } else if (f === 0) {
+
+      document.getElementById("pr").innerText = "-";
+    }
+
+    document.getElementById("st").innerText = s;
+
+  })
+
+  .catch(function() {
+
+    document.getElementById("st").innerText =
+      "Čekám na zařízení...";
+
+  })
+
+  .finally(function() {
+
+    setTimeout(smycka, 400);
+
+  });
+}
+
+smycka();
+
+</script>
+
+</body>
+</html>
+)HTML";
+
   client.println("HTTP/1.1 200 OK");
   client.println("Content-Type: text/html; charset=UTF-8");
+
+  client.print("Content-Length: ");
+  client.println(sizeof(html) - 1);
+
   client.println("Connection: close");
   client.println();
 
-  client.println(F("<!DOCTYPE html><html><head><meta charset='UTF-8'>"));
-  client.println(F("<meta name='viewport' content='width=device-width,initial-scale=1'>"));
-  client.println(F("<title>Hra na paměť</title><style>"));
-
-  client.println(F("body{font-family:Arial,sans-serif;background:#181818;color:#eee;text-align:center;padding:20px}"));
-  client.println(F(".pas{display:flex;gap:4px;max-width:900px;margin:30px auto;background:#0d1117;padding:14px;border-radius:14px;border:2px solid #30363d}"));
-  client.println(F(".d{flex:1;aspect-ratio:1;border-radius:50%;background:#1f2430}"));
-  client.println(F("#st{font-size:1.3em;font-weight:bold;min-height:36px}"));
-  client.println(F(".card{background:#21262d;display:inline-block;padding:12px 24px;border-radius:10px;margin:8px;border:1px solid #30363d}"));
-  client.println(F("#his{line-height:1.8;color:#9aa0b2}"));
-  client.println(F("</style></head><body>"));
-
-  client.println(F("<h1>Hra na paměť</h1>"));
-  client.println(F("<div class='pas' id='pas'></div>"));
-  client.println(F("<div id='st'>Připojuji se...</div>"));
-  client.println(F("<div class='card'>Přesnost<br><b id='pr' style='font-size:1.6em'>-</b></div>"));
-  client.println(F("<h3>Poslední výsledky</h3><div id='his'></div>"));
-
-  client.println(F("<script>"));
-
-  client.println(F("var N=64,d=[],his=[],posledni='';"));
-  client.println(F("var pas=document.getElementById('pas');"));
-
-  client.println(F("for(var i=0;i<N;i++){var e=document.createElement('div');e.className='d';pas.appendChild(e);d.push(e);}"));
-
-  client.println(F("var txt=['Zapamatuj si políčko a drž tyč rovně!','Nakláněj kuličku na místo cíle','Zamykám tip, drž tyč v poloze','Výsledek'];"));
-
-  client.println(F("function smycka(){"));
-  client.println(F("fetch('/data').then(function(r){if(!r.ok)throw Error();return r.text();}).then(function(t){"));
-
-  client.println(F("var a=t.trim().split(',');if(a.length<4)return;"));
-
-  client.println(F("var f=Number(a[0]),k=Number(a[1]),c=Number(a[2]),p=Number(a[3]);"));
-  client.println(F("if(f<0||f>3||k<0||k>=N||c<0||c>=N)return;"));
-
-  client.println(F("for(var i=0;i<N;i++)d[i].style.background='#1f2430';"));
-
-  client.println(F("if(f===0)d[c].style.background='#ff7800';"));
-  client.println(F("if(f===1)d[k].style.background='#0014ff';"));
-  client.println(F("if(f===2)d[k].style.background='#8b2cff';"));
-
-  client.println(F("var s=txt[f];"));
-
-  client.println(F("if(f===3){"));
-  client.println(F("d[c].style.background='#00e060';"));
-  client.println(F("if(k!==c)d[k].style.background='#ff1e1e';"));
-  client.println(F("s=k===c?'Trefa!':'Vedle o '+Math.abs(k-c)+' políček';"));
-  client.println(F("document.getElementById('pr').innerText=p+' %';"));
-
-  client.println(F("var vys=c+','+k+','+p;"));
-  client.println(F("if(vys!==posledni){his.unshift('Cíl '+(c+1)+' · tip '+(k+1)+' · '+p+' %');his=his.slice(0,5);posledni=vys;"));
-  client.println(F("document.getElementById('his').innerHTML=his.join('<br>');}"));
-
-  client.println(F("}else if(f===0){document.getElementById('pr').innerText='-';}"));
-
-  client.println(F("document.getElementById('st').innerText=s;"));
-  client.println(F("}).catch(function(){document.getElementById('st').innerText='Čekám na zařízení...';}).finally(function(){setTimeout(smycka,300);});"));
-  client.println(F("}"));
-
-  client.println(F("smycka();"));
-  client.println(F("</script></body></html>"));
+  client.print(html);
 }
 
 // --------------------------------------------------
@@ -182,6 +394,18 @@ void posliStranku(WiFiClient &client) {
 // --------------------------------------------------
 
 void web() {
+
+  // Opakovany pokus o spusteni Wi-Fi
+
+  if (!wifiOK) {
+
+    if (millis() - posledniPokus >= 15000) {
+
+      spustWifi();
+    }
+
+    return;
+  }
 
   WiFiClient client = server.available();
 
@@ -192,61 +416,78 @@ void web() {
 
   unsigned long zacatek = millis();
 
-  while (client.connected() && millis() - zacatek < 500) {
+  while (client.connected() && millis() - zacatek < 200) {
 
-    while (client.available()) {
+    if (!client.available()) {
 
-      char c = client.read();
-
-      if (c == '\n') {
-
-        if (radek.length() == 0) {
-
-          if (prvni.indexOf("GET /data") >= 0) {
-
-            client.println("HTTP/1.1 200 OK");
-            client.println("Content-Type: text/plain; charset=UTF-8");
-            client.println("Cache-Control: no-store");
-            client.println("Connection: close");
-            client.println();
-
-            client.print(faze);
-            client.print(",");
-            client.print(kulicka);
-            client.print(",");
-            client.print(cil);
-            client.print(",");
-            client.println(presnost);
-
-          } else if (prvni.indexOf("GET / ") >= 0 ||
-                     prvni.indexOf("GET /?") >= 0) {
-
-            posliStranku(client);
-
-          } else {
-
-            client.println("HTTP/1.1 404 Not Found");
-            client.println("Connection: close");
-            client.println();
-          }
-
-          client.stop();
-          return;
-        }
-
-        if (prvni.length() == 0) {
-          prvni = radek;
-        }
-
-        radek = "";
-
-      } else if (c != '\r') {
-
-        if (radek.length() < 150) {
-          radek += c;
-        }
-      }
+      delay(1);
+      continue;
     }
+
+    char c = client.read();
+
+    if (c == '\r') continue;
+
+    if (c != '\n') {
+
+      if (radek.length() < 250) {
+
+        radek += c;
+      }
+
+      continue;
+    }
+
+    if (radek.length() == 0) {
+
+      // Pozadavek na herni data
+
+      if (prvni.startsWith("GET /data ")) {
+
+        String data = String(faze) + "," +
+                      String(kulicka) + "," +
+                      String(cil) + "," +
+                      String(presnost) + "," +
+                      String(kolo);
+
+        client.println("HTTP/1.1 200 OK");
+        client.println("Content-Type: text/plain; charset=UTF-8");
+        client.println("Cache-Control: no-store");
+
+        client.print("Content-Length: ");
+        client.println(data.length());
+
+        client.println("Connection: close");
+        client.println();
+
+        client.print(data);
+
+      // Pozadavek na hlavni stranku
+
+      } else if (prvni.startsWith("GET / ") ||
+                 prvni.startsWith("GET /?")) {
+
+        posliStranku(client);
+
+      } else {
+
+        client.println("HTTP/1.1 404 Not Found");
+        client.println("Content-Length: 0");
+        client.println("Connection: close");
+        client.println();
+      }
+
+      client.stop();
+
+      return;
+    }
+
+    if (prvni.length() == 0) {
+
+      prvni = radek;
+    }
+
+    radek = "";
   }
 
   client.stop();
@@ -276,17 +517,19 @@ void cekej(unsigned long ms) {
 void setup() {
 
   Serial.begin(115200);
+
   delay(1500);
 
   Serial.println("Spoustim hru...");
 
-  // Inicializace IMU
+  // Inicializace akcelerometru
 
   if (!IMU.begin()) {
 
     Serial.println("CHYBA IMU!");
 
     while (1) {
+
       delay(100);
     }
   }
@@ -298,26 +541,7 @@ void setup() {
 
   // Inicializace Wi-Fi
 
-  Serial.print("Vytvarim Wi-Fi: ");
-  Serial.println(ssid);
-
-  int stav = WiFi.beginAP(ssid, pass);
-
-  if (stav != WL_AP_LISTENING) {
-
-    Serial.println("CHYBA WIFI!");
-
-    while (1) {
-      delay(100);
-    }
-  }
-
-  delay(2000);
-
-  server.begin();
-
-  Serial.print("Web server: http://");
-  Serial.println(WiFi.localIP());
+  spustWifi();
 
   // Nahodny generator
 
@@ -342,6 +566,8 @@ void setup() {
 void loop() {
 
   // 1. Nahodny cil
+
+  kolo++;
 
   cil = random(0, MAXIMUM_NUM_NEOPIXELS);
 
@@ -391,7 +617,7 @@ void loop() {
       if (dx < -0.5f) dx = -0.5f;
       if (dx > 0.5f) dx = 0.5f;
 
-      // Cileva poloha podle nakloneni
+      // Cilova poloha podle nakloneni
 
       float cilovaPoloha = mapFloat(
         dx,
@@ -431,12 +657,14 @@ void loop() {
       if (!predchoziZamknuti) {
 
         drziOd = millis();
+
         predchoziZamknuti = true;
       }
 
       // Zamknuti musi trvat 1 sekundu
 
       if (millis() - drziOd >= DOBA_ZAMKNUTI) {
+
         break;
       }
     }
