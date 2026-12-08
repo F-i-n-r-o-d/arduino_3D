@@ -17,8 +17,18 @@ float x, y, z; // Proměnné pro ukládání hodnot zrychlení/náklonu
 char ssid[] = "RP2040";        // your network SSID (name)
 char pass[] = "ArduinoWeb";    // your network password (use for WPA, or use as key for WEP)
 int keyIndex = 0;              // your network key index number (needed only for WEP)
+int targetSuccessCheck = 0;
 
 
+const int _playerClrs[] = {214, 36, 17};
+const int _targetClrs[] = {16, 210, 117};
+const int _portalClrs[] = {148, 33, 106};
+const int _bgClrs[] = {104, 174, 212};
+
+int playerClrs[] = {_playerClrs[0], _playerClrs[1], _playerClrs[2]};
+int targetClrs[] = {_targetClrs[0], _targetClrs[1], _targetClrs[2]};
+int portalClrs[] = {_portalClrs[0], _portalClrs[1], _portalClrs[2]};
+int bgClrs[] = {_bgClrs[0], _bgClrs[1], _bgClrs[2]};
 
 void setup(){
 
@@ -55,41 +65,58 @@ void loop(){
   for(int i=0;i<64;i++)
   {
     if (i==hodnota) {
-      np.neoPixelSetValue((uint8_t)i,214,36,17,true); // když se daný index rovná indexu vypočítanému z náklonu, daná dioda se vykreslí červeně
+      np.neoPixelSetValue((uint8_t)i, playerClrs[0], playerClrs[1], playerClrs[2], true); // když se daný index rovná indexu vypočítanému z náklonu, daná dioda se vykreslí červeně
     }
     else if (i>=randNumber && i< randNumber+10 && room == roomTarget) {
-      np.neoPixelSetValue((uint8_t)i,16,210,117,true); // rozsah o velikosti 10 daný náhodným číslem  se vykreslí zeleně
+      np.neoPixelSetValue((uint8_t)i, targetClrs[0], targetClrs[1], targetClrs[2], true); // rozsah o velikosti 10 daný náhodným číslem  se vykreslí zeleně
     }
-    else if ((i < 5 || i > 57) && skore > 5) {
-      np.neoPixelSetValue((uint8_t)i,148,33,106,true); 
+    else if ((i < 6 || i > 57) && skore > 5) {
+      np.neoPixelSetValue((uint8_t)i, portalClrs[0], portalClrs[1], portalClrs[2], true); 
     }
     else {
-      np.neoPixelSetValue((uint8_t)i,104,174,212,true); // zbytek modře
+      np.neoPixelSetValue((uint8_t)i, bgClrs[0], bgClrs[1], bgClrs[2], true); // zbytek modře
     }
   }
  
   if(hodnota>=randNumber && hodnota< randNumber+10 && room == roomTarget) {
-    citac++; // pokud je při tomto průchodu cyklem kulička v daném rozsahu, přičtě se hodnota čítače
+    citac = citac + 10; // pokud je při tomto průchodu cyklem kulička v daném rozsahu, přičtě se hodnota čítače
+    
+    if (citac>250) { // splnění úkolu: 25 * delay 10ms => 2,5s
+      targetSuccessCheck = 100;
+      targetClrs[0] = 55;
+      targetClrs[1] = 148;
+      targetClrs[2] = 110;
+    }
   } else {
     citac = 0;
   }
 
-  if(citac>50) { // splnění úkolu: 25 * delay 10ms => 2,5s
-    randNumber = random(0, 49); // vygenerování nového rozsahu
-    citac = 0; // vynulování čítače
-    skore++;
-    Serial.println("Skóre: " + skore);
-
-    if (skore > 5) {
-      roomTarget = random(2, 4);
-    } else if (skore > 10) {
-      roomTarget = random(1, 5);
-    } else {
+  if (targetSuccessCheck > 0) {
+    targetSuccessCheck = targetSuccessCheck - 10;
+    if (targetSuccessCheck == 0) {
+      targetClrs[0] = _targetClrs[0];
+      targetClrs[1] = _targetClrs[1];
+      targetClrs[2] = _targetClrs[2];
+      randNumber = random(10, 45); // vygenerování nového rozsahu
+      citac = 0; // vynulování čítače
+      skore++;
+      Serial.println("Skóre: " + skore);
+      /*
+      if (skore > 5) {
+        roomTarget = random(2, 4);
+      } else if (skore > 10) {
+        roomTarget = random(1, 5);
+      } else {
+        roomTarget = 3;
+      }
+      */
       roomTarget = 3;
     }
+
   }
 
-  delay(10);
+
+  delay(1);
    
 }
 
